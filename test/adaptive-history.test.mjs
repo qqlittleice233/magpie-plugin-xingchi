@@ -85,7 +85,7 @@ test("未知上限保持原历史，封装接受动态上限及很小的上限",
   expect(normalized.input).toEqual(input)
 })
 
-test("Sol 长工具任务分批归档，保留完整历史和稳定前缀", () => {
+test("长工具任务分批归档，保留完整工具历史和稳定前缀", () => {
   let previousArchive
   for (const [count, keep] of [[79, 79], [80, 50], [100, 70], [109, 79], [110, 50], [150, 60], [200, 50]]) {
     const input = toolConversation(count).slice(0, -1)
@@ -103,7 +103,7 @@ test("Sol 长工具任务分批归档，保留完整历史和稳定前缀", () =
   }
 })
 
-test("Sol 仅移除归档推理的密文，原生推理、摘要和工具数据不变", () => {
+test("所有模型仅移除归档推理的密文，原生推理、摘要和工具数据不变", () => {
   const input = toolConversation(80)
   const reasoning = {
     type: "reasoning", id: "rs_first", encrypted_content: "old-seal",
@@ -121,10 +121,10 @@ test("Sol 仅移除归档推理的密文，原生推理、摘要和工具数据�
   expect(packed.slice(1)).toContainEqual(original.at(-4))
   expect(input).toEqual(original)
   const other = JSON.parse(_internal.normalizeResponsesBody(JSON.stringify({ model: "other", input }), { maxModelTurns: 55 })).input
-  expect(reconstruct(other)).toEqual(original)
+  expect(reconstruct(other)).toEqual(expected)
 })
 
-test("Sol 重打包旧归档时去掉旧密文，不重复嵌套，未归档的历史保持不变", () => {
+test("重打包旧归档时去掉旧密文，不重复嵌套，未归档的历史保持不变", () => {
   const input = toolConversation(12)
   input.splice(1, 0, { type: "reasoning", summary: [], encrypted_content: "old-seal" })
   const normalize = (items, maxModelTurns) => JSON.parse(_internal.normalizeResponsesBody(
@@ -139,7 +139,7 @@ test("Sol 重打包旧归档时去掉旧密文，不重复嵌套，未归档的�
   expect(reconstruct(legacy)).toEqual(input)
 })
 
-test("主动归档不放宽已学上限，不影响普通聊天、其他模型或禁用封装的请求", () => {
+test("新模型自动参与归档，不放宽已学上限，不影响普通聊天或禁用封装的请求", () => {
   const normalize = (input, options, id = model) => JSON.parse(_internal.normalizeResponsesBody(
     JSON.stringify({ model: id, input }), { proactiveHistory: true, ...options })).input
   const input = toolConversation(100)
@@ -147,7 +147,7 @@ test("主动归档不放宽已学上限，不影响普通聊天、其他模型�
   expect(packed.filter(item => item.type === "function_call").length).toBe(45)
   expect(reconstruct(packed)).toEqual(input)
   expect(normalize(input, { historyPacking: false })).toEqual(input)
-  expect(normalize(input, {}, "gpt-other")).toEqual(input)
+  expect(normalize(input, {}, "new-provider-model")).toEqual(normalize(input, {}))
   expect(normalize(conversation(110), {})).toEqual(conversation(110))
 })
 
@@ -175,7 +175,7 @@ test("Magpie 可实时关闭主动归档，正常完成但要求稍后再试的�
   expect(sent[1].input).toEqual(input)
 })
 
-test("Sol 主动归档后仍超限，从原请求按更小预算重打包且只重试一次", async () => {
+test("主动归档后仍超限，从原请求按更小预算重打包且只重试一次", async () => {
   const input = toolConversation(80)
   const sent = []
   await withFetch((_url, _init, body) => {

@@ -93,7 +93,20 @@ export function countResponsesModelTurns(input) {
   return Array.isArray(input) ? input.filter(modelOutput).length : 0
 }
 
-export function packResponsesHistory(input, maxTurns, maxModelTurns, { omitArchivedReasoningCiphertext = false } = {}) {
+function toolHistoryBudget(input, learnedLimit) {
+  const trigger = 80
+  const recent = 50
+  const count = countResponsesModelTurns(input)
+  if (count < trigger || !input.some(item =>
+    item?.type === "function_call_output" || item?.type === "custom_tool_call_output")) return learnedLimit
+  const keep = recent + (count - trigger) % (trigger - recent)
+  return Math.min(learnedLimit ?? Infinity, keep + MODEL_TURN_MARGIN)
+}
+
+export function packResponsesHistory(input, maxTurns, maxModelTurns, {
+  proactiveHistory = false, omitArchivedReasoningCiphertext = false,
+} = {}) {
+  if (proactiveHistory) maxModelTurns = toolHistoryBudget(input, maxModelTurns)
   const userLimit = isTurnLimit(maxTurns)
   const modelLimit = Number.isSafeInteger(maxModelTurns) && maxModelTurns >= 0
   if (!Array.isArray(input) || !userLimit && !modelLimit) return input

@@ -31,7 +31,7 @@ import { dirname, join as joinPath } from "node:path"
 import { fileURLToPath } from "node:url"
 
 import { openBrowserSession } from "./browser.mjs"
-import { MODEL_TURN_MARGIN, countResponsesModelTurns, packResponsesHistory } from "./history.mjs"
+import { countResponsesModelTurns, packResponsesHistory } from "./history.mjs"
 import { createTurnLimitCache, isTurnLimit, parseTurnFeedback, turnLimitScope } from "./turn-limits.mjs"
 import { inspectStreamTurnLimit } from "./stream-limits.mjs"
 import { recoveryFailure, recoveryPlan, recoveryRequestAllowed, recoveryTransportFailure, readRecoveryJSON, waitForRecovery } from "./recovery.mjs"
@@ -698,16 +698,6 @@ function itemText(item) {
 }
 
 // 把 Responses 请求体改写成网关能接受的形式。
-function solToolBudget(input, learnedLimit) {
-  const trigger = 80
-  const recent = 50
-  const count = countResponsesModelTurns(input)
-  if (count < trigger || !input.some(item =>
-    item?.type === "function_call_output" || item?.type === "custom_tool_call_output")) return learnedLimit
-  const keep = recent + (count - trigger) % (trigger - recent)
-  return Math.min(learnedLimit ?? Infinity, keep + MODEL_TURN_MARGIN)
-}
-
 function normalizeResponsesBody(text, { historyPacking = true, proactiveHistory = false, maxTurns, maxModelTurns } = {}) {
   let body
   try {
@@ -760,10 +750,8 @@ function normalizeResponsesBody(text, { historyPacking = true, proactiveHistory 
   }
 
   if (historyPacking) {
-    const limit = proactiveHistory && body.model === "gpt-6.1-sol"
-      ? solToolBudget(body.input, maxModelTurns) : maxModelTurns
-    body.input = packResponsesHistory(body.input, maxTurns, limit, {
-      omitArchivedReasoningCiphertext: body.model === "gpt-6.1-sol",
+    body.input = packResponsesHistory(body.input, maxTurns, maxModelTurns, {
+      proactiveHistory, omitArchivedReasoningCiphertext: true,
     })
   }
   return JSON.stringify(body)
@@ -1486,8 +1474,8 @@ export const XingchiPlugin = async (input, options) => {
     auth: {
       provider: PROVIDER,
       options: [{
-        key: "proactive-history", label: "Sol 长工具会话主动归档", default: true, placement: "top",
-        description: "仅 gpt-6.1-sol：达到 80 个模型输出条目后分批归档已完成的工具历史。关闭后仍按上游明确的轮次限制处理。",
+        key: "proactive-history", label: "长工具会话主动归档", default: true, placement: "top",
+        description: "所有 Responses 模型：达到 80 个模型输出条目后分批归档已完成的工具历史。关闭后仍按上游明确的轮次限制处理。",
       }],
       methods: [
         {
