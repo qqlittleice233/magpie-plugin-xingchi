@@ -46,6 +46,9 @@
     "options": {
       "historyPacking": true,
       "upstreamRecovery": false,
+      "autoProvisionKeys": false,
+      "probeToolCapabilities": false,
+      "drainLotteryAfterCheckin": false,
       "codexAutoHandoff": false,
       "codexAutoOpen": true
     }

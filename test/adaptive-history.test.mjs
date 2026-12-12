@@ -131,9 +131,18 @@ test("重打包旧归档时去掉旧密文，不重复嵌套，未归档的历�
     JSON.stringify({ model, input: items }), { maxModelTurns })).input
   expect(normalize(input, 50)).toEqual(input)
   const legacy = packResponsesHistory(input, undefined, 14)
+  const parts = legacy[0].content
+  parts[0].text = parts[0].text.replace(
+    /Original readable text is preserved.*?recent native reasoning items are unchanged\./,
+    "Only encrypted reasoning payloads are omitted from these records. Visible text and reasoning summaries are preserved.")
+  const data = parts.find(part => part.text.startsWith("["))
+  const records = JSON.parse(data.text)
+  records[1].encrypted_content = "old-seal"
+  data.text = JSON.stringify(records)
   const packed = normalize(legacy, 10)
   const expected = structuredClone(input)
   delete expected[1].encrypted_content
+  expect(reconstruct(normalize(legacy))).toEqual(expected)
   expect(reconstruct(packed)).toEqual(expected)
   expect(reconstruct(normalize(packed, 8))).toEqual(expected)
   expect(reconstruct(legacy)).toEqual(input)
