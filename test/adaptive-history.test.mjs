@@ -85,6 +85,111 @@ test("未知上限保持原历史，封装接受动态上限及很小的上限",
   expect(normalized.input).toEqual(input)
 })
 
+test("Sol 长工具任务分批归档，保留完整历史和稳定前缀", () => {
+  let previousArchive
+  for (const [count, keep] of [[79, 79], [80, 50], [100, 70], [109, 79], [110, 50], [150, 60], [200, 50]]) {
+    const input = toolConversation(count).slice(0, -1)
+    input[0].content = [{ type: "input_text", text: input[0].content }]
+    const body = JSON.parse(_internal.normalizeResponsesBody(JSON.stringify({ model, input }), { proactiveHistory: true }))
+    expect(body.input.filter(item => item.type === "function_call").length).toBe(keep)
+    if (count === keep) {
+      expect(body.input).toEqual(input)
+      continue
+    }
+    expect(reconstruct(body.input)).toEqual(input)
+    expect(body.input[0].content[1].text).toStartWith(CURRENT_REQUEST_HEADER)
+    if (count === 100 || count === 109) expect(body.input[0]).toEqual(previousArchive)
+    previousArchive = body.input[0]
+  }
+})
+
+test("Sol 仅移除归档推理的密文，原生推理、摘要和工具数据不变", () => {
+  const input = toolConversation(80)
+  const reasoning = {
+    type: "reasoning", id: "rs_first", encrypted_content: "old-seal",
+    summary: [{ type: "summary_text", text: "Keep this summary." }],
+  }
+  input[2].output = JSON.stringify(reasoning)
+  input[2].metadata = { ...reasoning }
+  input.splice(1, 0, reasoning)
+  input.splice(-3, 0, { ...reasoning, id: "rs_last", encrypted_content: "recent-seal" })
+  const original = structuredClone(input)
+  const packed = JSON.parse(_internal.normalizeResponsesBody(JSON.stringify({ model, input }), { proactiveHistory: true })).input
+  const expected = structuredClone(original)
+  delete expected[1].encrypted_content
+  expect(reconstruct(packed)).toEqual(expected)
+  expect(packed.slice(1)).toContainEqual(original.at(-4))
+  expect(input).toEqual(original)
+  const other = JSON.parse(_internal.normalizeResponsesBody(JSON.stringify({ model: "other", input }), { maxModelTurns: 55 })).input
+  expect(reconstruct(other)).toEqual(original)
+})
+
+test("Sol 重打包旧归档时去掉旧密文，不重复嵌套，未归档的历史保持不变", () => {
+  const input = toolConversation(12)
+  input.splice(1, 0, { type: "reasoning", summary: [], encrypted_content: "old-seal" })
+  const normalize = (items, maxModelTurns) => JSON.parse(_internal.normalizeResponsesBody(
+    JSON.stringify({ model, input: items }), { maxModelTurns })).input
+  expect(normalize(input, 50)).toEqual(input)
+  const legacy = packResponsesHistory(input, undefined, 14)
+  const packed = normalize(legacy, 10)
+  const expected = structuredClone(input)
+  delete expected[1].encrypted_content
+  expect(reconstruct(packed)).toEqual(expected)
+  expect(reconstruct(normalize(packed, 8))).toEqual(expected)
+  expect(reconstruct(legacy)).toEqual(input)
+})
+
+test("主动归档不放宽已学上限，不影响普通聊天、其他模型或禁用封装的请求", () => {
+  const normalize = (input, options, id = model) => JSON.parse(_internal.normalizeResponsesBody(
+    JSON.stringify({ model: id, input }), { proactiveHistory: true, ...options })).input
+  const input = toolConversation(100)
+  const packed = normalize(input, { maxModelTurns: 50 })
+  expect(packed.filter(item => item.type === "function_call").length).toBe(45)
+  expect(reconstruct(packed)).toEqual(input)
+  expect(normalize(input, { historyPacking: false })).toEqual(input)
+  expect(normalize(input, {}, "gpt-other")).toEqual(input)
+  expect(normalize(conversation(110), {})).toEqual(conversation(110))
+})
+
+test("Magpie 可实时关闭主动归档，正常完成但要求稍后再试的响应不能重放", async () => {
+  let enabled = true
+  const plugin = await XingchiPlugin({ client: {}, magpie: {
+    option: (provider, key) => provider === "xingchi" && key === "proactive-history" && enabled,
+  } })
+  expect(plugin.auth.options?.find(option => option.key === "proactive-history")?.default).toBe(true)
+  const client = await plugin.auth.loader(async () => auth)
+  const input = toolConversation(80)
+  const sent = []
+  await withFetch((_url, _init, body) => {
+    sent.push(body)
+    return Response.json({ status: "completed", output: [{ type: "message", role: "assistant",
+      content: [{ type: "output_text", text: "当前暂时无法继续执行后续操作，请稍后再试。" }] }] })
+  }, async () => {
+    expect((await send(client, input)).status).toBe(200)
+    enabled = false
+    expect((await send(client, input)).status).toBe(200)
+  })
+  expect(sent).toHaveLength(2)
+  expect(sent[0].instructions).toBe("original")
+  expect(reconstruct(sent[0].input)).toEqual(input)
+  expect(sent[1].input).toEqual(input)
+})
+
+test("Sol 主动归档后仍超限，从原请求按更小预算重打包且只重试一次", async () => {
+  const input = toolConversation(80)
+  const sent = []
+  await withFetch((_url, _init, body) => {
+    sent.push(body.input)
+    return Response.json({ error: { code: "session_turn_limit_exceeded",
+      message: "This conversation has reached 50 model turns." } }, { status: 400 })
+  }, async () => {
+    const client = await loader({ proactiveHistory: true })
+    expect((await send(client, input)).status).toBe(400)
+  })
+  expect(sent.map(items => items.filter(item => item.type === "function_call").length)).toEqual([50, 20])
+  for (const items of sent) expect(reconstruct(items)).toEqual(input)
+})
+
 test("第一次超限学习上限并重试，下一次直接按已知上限封装", async () => {
   const sent = []
   await withFetch((_url, _init, body) => {

@@ -31,7 +31,7 @@ import { dirname, join as joinPath } from "node:path"
 import { fileURLToPath } from "node:url"
 
 import { openBrowserSession } from "./browser.mjs"
-import { countResponsesModelTurns, packResponsesHistory } from "./history.mjs"
+import { MODEL_TURN_MARGIN, countResponsesModelTurns, packResponsesHistory } from "./history.mjs"
 import { createTurnLimitCache, isTurnLimit, parseTurnFeedback, turnLimitScope } from "./turn-limits.mjs"
 import { inspectStreamTurnLimit } from "./stream-limits.mjs"
 import { recoveryFailure, recoveryPlan, recoveryRequestAllowed, recoveryTransportFailure, readRecoveryJSON, waitForRecovery } from "./recovery.mjs"
@@ -698,7 +698,17 @@ function itemText(item) {
 }
 
 // 把 Responses 请求体改写成网关能接受的形式。
-function normalizeResponsesBody(text, { historyPacking = true, maxTurns, maxModelTurns } = {}) {
+function solToolBudget(input, learnedLimit) {
+  const trigger = 80
+  const recent = 50
+  const count = countResponsesModelTurns(input)
+  if (count < trigger || !input.some(item =>
+    item?.type === "function_call_output" || item?.type === "custom_tool_call_output")) return learnedLimit
+  const keep = recent + (count - trigger) % (trigger - recent)
+  return Math.min(learnedLimit ?? Infinity, keep + MODEL_TURN_MARGIN)
+}
+
+function normalizeResponsesBody(text, { historyPacking = true, proactiveHistory = false, maxTurns, maxModelTurns } = {}) {
   let body
   try {
     body = JSON.parse(text)
@@ -749,7 +759,13 @@ function normalizeResponsesBody(text, { historyPacking = true, maxTurns, maxMode
     }
   }
 
-  if (historyPacking) body.input = packResponsesHistory(body.input, maxTurns, maxModelTurns)
+  if (historyPacking) {
+    const limit = proactiveHistory && body.model === "gpt-6.1-sol"
+      ? solToolBudget(body.input, maxModelTurns) : maxModelTurns
+    body.input = packResponsesHistory(body.input, maxTurns, limit, {
+      omitArchivedReasoningCiphertext: body.model === "gpt-6.1-sol",
+    })
+  }
   return JSON.stringify(body)
 }
 
@@ -1451,6 +1467,7 @@ export const XingchiPlugin = async (input, options) => {
   // Responses 可选预设 UA；Claude 请求沿用真实客户端发送的 UA。
   const userAgent = resolveUserAgent(options?.userAgent)
   const historyPacking = options?.historyPacking !== false
+  const proactiveHistory = () => input?.magpie?.option?.(PROVIDER, "proactive-history") ?? options?.proactiveHistory ?? false
   const upstreamRecovery = options?.upstreamRecovery === true
   const turnLimits = createTurnLimitCache(magpieDir)
   const groupRoutes = new Map()
@@ -1468,6 +1485,10 @@ export const XingchiPlugin = async (input, options) => {
 
     auth: {
       provider: PROVIDER,
+      options: [{
+        key: "proactive-history", label: "Sol 长工具会话主动归档", default: true, placement: "top",
+        description: "仅 gpt-6.1-sol：达到 80 个模型输出条目后分批归档已完成的工具历史。关闭后仍按上游明确的轮次限制处理。",
+      }],
       methods: [
         {
           // 点一下就能登录：起一个浏览器窗口让用户正常登录，
@@ -1841,7 +1862,7 @@ export const XingchiPlugin = async (input, options) => {
             let canPack = false
             const packingOptions = async () => {
               const [maxTurns, maxModelTurns] = await Promise.all([turnLimits.get(scope), turnLimits.get(modelScope)])
-              return { historyPacking, maxTurns, maxModelTurns }
+              return { historyPacking, maxTurns, maxModelTurns, proactiveHistory: proactiveHistory() }
             }
             if (body != null && !multipart) {
               const sourceBody = body

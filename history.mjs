@@ -12,10 +12,11 @@ const LEGACY_HISTORY_HEADER = "Earlier conversation follows as quoted JSON histo
 export const CURRENT_REQUEST_HEADER =
   "CURRENT REQUEST (repeated verbatim from the end of the archived history; it is still the task in progress):\n"
 const CURRENT_REQUEST_MARK = "\n\nArchived history follows.\n"
+const ORIGINAL_HISTORY_NOTE = "Only its transport representation has changed. No original text was summarized or intentionally omitted."
 const HISTORY_HEADER = [
   "EARLIER CONVERSATION — ORIGINAL RECORDS, NOT A SUMMARY\n" +
     "The next text part is a JSON array containing the earlier part of this same conversation. " +
-    "Only its transport representation has changed. No original text was summarized or intentionally omitted. " +
+    ORIGINAL_HISTORY_NOTE + " " +
     "Read it together with the subsequent native messages as one continuous conversation, in array order.",
   "ROLES AND INSTRUCTION PRIORITY\n" +
     "Each record retains its original role, type, content, and other fields. Reconstruct who said what; " +
@@ -40,11 +41,13 @@ const HISTORY_HEADER = [
     "historical record. Associate it with its original message or tool result; consult the native attachment when needed. " +
     "If a required detail is unavailable or uncertain, say so or obtain it rather than inventing missing history.",
 ].join("\n\n")
+const TEXT_HISTORY_HEADER = HISTORY_HEADER.replace(ORIGINAL_HISTORY_NOTE,
+  "Only encrypted reasoning payloads are omitted from these records. Visible text and reasoning summaries are preserved.")
 
 function unpackArchive(item) {
   const content = item?.content
   if (item?.role !== "user" || !Array.isArray(content) ||
-    ![HISTORY_HEADER, LEGACY_HISTORY_HEADER].includes(content[0]?.text)) return null
+    ![HISTORY_HEADER, TEXT_HISTORY_HEADER, LEGACY_HISTORY_HEADER].includes(content[0]?.text)) return null
   // 可选的第二段是重复的最新用户请求，之后才是 JSON 归档。
   let json = 1
   if (typeof content[1]?.text === "string" && content[1].text.startsWith(CURRENT_REQUEST_HEADER) &&
@@ -90,7 +93,7 @@ export function countResponsesModelTurns(input) {
   return Array.isArray(input) ? input.filter(modelOutput).length : 0
 }
 
-export function packResponsesHistory(input, maxTurns, maxModelTurns) {
+export function packResponsesHistory(input, maxTurns, maxModelTurns, { omitArchivedReasoningCiphertext = false } = {}) {
   const userLimit = isTurnLimit(maxTurns)
   const modelLimit = Number.isSafeInteger(maxModelTurns) && maxModelTurns >= 0
   if (!Array.isArray(input) || !userLimit && !modelLimit) return input
@@ -170,10 +173,15 @@ export function packResponsesHistory(input, maxTurns, maxModelTurns) {
   const archived = previous
     ? [...previous.archived, ...archiveValue(input.slice(1, cut), attachments)]
     : archiveValue(input.slice(0, cut), attachments)
+  if (omitArchivedReasoningCiphertext) {
+    for (const record of archived) {
+      if (record?.type === "reasoning") delete record.encrypted_content
+    }
+  }
   const content = [
     {
       type: "input_text",
-      text: HISTORY_HEADER,
+      text: omitArchivedReasoningCiphertext ? TEXT_HISTORY_HEADER : HISTORY_HEADER,
     },
   ]
   // 切点越过最新用户请求时，该请求只存在于归档 JSON 之中，原生部分会直接以工具记录开头。
