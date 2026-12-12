@@ -1,0 +1,22 @@
+# Changelog
+
+## Unreleased
+
+本节汇总尚未发布的改动。
+
+### Fixed
+
+- Responses 历史封装只排除已归档顶层 reasoning 的 `encrypted_content`，减少失去协议用途的密文文本输入；可见摘要、其他字段、用户及工具原文保持完整，近期原生推理密文与工具依赖保持不变。
+- 两种旧归档格式在预算未知、轮数以内及再次封装时均能清理旧密文，保留重复请求段、附件编号与容器元数据；输入对象及本地会话保持不变。
+- API key 自动 provisioning 和真实工具能力探测默认关闭；探测缓存持久化，跳过专属余额和高倍率分组。
+- 无桌面浏览器时提供网页令牌登录指引；仅显式启用 `drainLotteryAfterCheckin` 且签到成功或已签到后才清理现存抽奖待办。
+
+### Compatibility
+
+- 历史归档修复无需迁移；`historyPacking: false` 仍保持全部历史原样。新增的 key provisioning 与能力探测选项默认关闭。
+- 封装仍受模型上下文容量约束；本修复处理归档密文带来的额外文本占用。
+
+### Tests
+
+- 新增 24 项单元及 loader 回归和 1 项探针离线契约，覆盖 JSON/SSE、字符串/二进制请求、限轮重试、缓存预封装、旧格式清理、附件、幂等及业务字段保护。
+- 新增显式启用、有调用预算的合成真实接口探针 `probes/history-reasoning.mjs`，使用方法见 README。
