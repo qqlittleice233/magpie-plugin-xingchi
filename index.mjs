@@ -82,7 +82,7 @@ const DEFAULT_UA = UA_PRESETS[DEFAULT_UA_KEY]
 
 // 文本模型的静态兜底清单（网关另有 gpt-image-* 图片模型，其生图接口对本账号未开通，故不暴露）。
 // context/output 取上游模型目录（https://models.dev/api.json，2026-11-20）中的总上下文/输出值。
-// GPT-6.1 Sol 按用户指定使用模型 API 规格 1050000/128000；星驰该 Key 的 Codex 清单
+// GPT-6.2 / GPT-6.3 模型按模型 API 规格 1050000/128000；星驰该 Key 的 Codex 清单
 // 单独报告默认 500000、最大 872000。gpt-6 是 gpt-6-astra 的别名；codex-auto-review
 // 没有目录记录，保留 128000/32768 通用兜底。
 //
@@ -100,6 +100,9 @@ const MODELS = {
   "gpt-6-astra": { name: "GPT-6 Astra", context: 1050000, output: 128000, efforts: ["low", "medium", "high", "xhigh", "max"] },
   "gpt-6.1-sol": { name: "GPT-6.1 Sol", context: 1050000, output: 128000, efforts: ["low", "medium", "high", "xhigh", "max"] },
   "gpt-6.1-terra": { name: "GPT-6.1 Terra", context: 1050000, output: 128000, efforts: ["low", "medium", "high", "xhigh", "max"] },
+  "gpt-6.2-sol": { name: "GPT-6.2 Sol", context: 1050000, output: 128000, efforts: ["low", "medium", "high", "xhigh", "max"] },
+  "gpt-6.2-astra": { name: "GPT-6.2 Astra", context: 1050000, output: 128000, efforts: ["low", "medium", "high", "xhigh", "max"] },
+  "gpt-6.3-astra": { name: "GPT-6.3 Astra", context: 1050000, output: 128000, efforts: ["low", "medium", "high", "xhigh", "max"] },
   "gpt-5.5": { name: "GPT-5.5", context: 1050000, output: 128000, efforts: ["low", "medium", "high", "xhigh", "max"] },
   "gpt-5.4": { name: "GPT-5.4", context: 1050000, output: 128000, efforts: ["low", "medium", "high", "xhigh", "max"] },
   "gpt-5.4-mini": { name: "GPT-5.4 Mini", context: 400000, output: 128000, efforts: ["low", "medium", "high", "xhigh", "max"] },
@@ -115,7 +118,7 @@ const CLAUDE_OPUS_MODELS = {
 }
 
 function liveModelLimit(id) {
-  const spec = CLAUDE_OPUS_MODELS[id]
+  const spec = MODELS[id] ?? CLAUDE_OPUS_MODELS[id]
   return spec
     ? { context: spec.context, output: spec.output }
     : { context: 128000, output: 32768 }
@@ -1572,6 +1575,9 @@ export const XingchiPlugin = async (input, options) => {
       options: [{
         key: "proactive-history", label: "长工具会话主动归档", default: true, placement: "top",
         description: "所有 Responses 模型：达到 80 个模型输出条目后分批归档已完成的工具历史。关闭后仍按上游明确的轮次限制处理。",
+      }, {
+        key: "drain-lottery-after-checkin", label: "签到后自动抽转盘和开盲盒", default: false, placement: "top",
+        description: "签到成功或已签到时使用剩余机会，每次最多 20 次。关闭不影响刷新额度时的单次抽奖。",
       }],
       methods: [
         {
@@ -1857,7 +1863,8 @@ export const XingchiPlugin = async (input, options) => {
         }
         // 签到后顺手清掉本周已积累的抽奖票和盲盒；失败不影响签到本身。
         const finish = async (result) => {
-          if (options?.drainLotteryAfterCheckin !== true) return result
+          const enabled = input?.magpie?.option?.(PROVIDER, "drain-lottery-after-checkin") ?? options?.drainLotteryAfterCheckin
+          if (enabled !== true) return result
           const lottery = await drainLottery(panelBase, token, ua).catch(() => null)
           if (lottery?.message) result.message = `${result.message} · ${lottery.message}`
           return result

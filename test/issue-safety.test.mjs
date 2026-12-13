@@ -77,6 +77,28 @@ test("tool capability probes are off by default", async () => {
   })
 })
 
+test("GPT-6.2/6.3 models expose the million-token context and 128k output limits", async () => {
+  const plugin = await XingchiPlugin({}, {})
+  await withFetch(async url => {
+    if (String(url).endsWith("/models")) return Response.json({ data: [
+      { id: "gpt-6.2-sol" },
+      { id: "gpt-6.2-astra" },
+      { id: "gpt-6.3-astra" },
+      { id: "future-model" },
+    ] })
+    throw new Error(`Unexpected request ${url}`)
+  }, async () => {
+    const models = await plugin.provider.models({ models: {} }, {
+      auth: { type: "api", key: "model-spec-key" },
+    })
+    for (const id of ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.3-astra"]) {
+      expect(models[id].limit).toEqual({ context: 1050000, output: 128000 })
+      expect(models[id].reasoning).toBe(true)
+    }
+    expect(models["future-model"].limit).toEqual({ context: 128000, output: 32768 })
+  })
+})
+
 test("opted-in model probes persist hashed results across plugin reloads", async () => {
   const directory = await mkdtemp(join(tmpdir(), "xingchi-probes-"))
   let probes = 0
@@ -215,6 +237,39 @@ test("HTTP 200 checkin business errors do not drain lottery tickets", async () =
     const result = await plugin.auth.checkin(async () => ({ type: "api", key: "key", metadata: { panelToken: "jwt" } }))
     expect(result.outcome).toBe("failed")
     expect(paths.some(path => path.includes("/lottery"))).toBe(false)
+  })
+})
+
+test("Magpie 开关实时控制已签到后的盲盒和转盘，优先于启动选项", async () => {
+  let enabled = false
+  const plugin = await XingchiPlugin({ magpie: {
+    option: (provider, key) => provider === "xingchi" && key === "drain-lottery-after-checkin" ? enabled : undefined,
+  } }, { drainLotteryAfterCheckin: true })
+  expect(plugin.auth.options.find(option => option.key === "drain-lottery-after-checkin")?.default).toBe(false)
+  const paths = []
+  let boxes = 1
+  const checkin = () => plugin.auth.checkin(async () => ({ type: "api", key: "key", metadata: { panelToken: "jwt" } }))
+  await withFetch(async (url, init = {}) => {
+    const path = new URL(url).pathname
+    if (path.endsWith("/user/checkin")) return response({ enabled: true, claimed_today: true })
+    paths.push(`${init.method ?? "GET"} ${path.split("/lottery").at(-1)}`)
+    if (path.endsWith("/lottery")) return response({ available_tickets: 1, available_blind_boxes: boxes })
+    if (path.endsWith("/blind-box")) return response({ available: boxes })
+    if (path.endsWith("/blind-box/open")) {
+      boxes = 0
+      return response({ available: 0 })
+    }
+    if (path.endsWith("/draw")) return response({ available_tickets: 0 })
+    throw new Error(`Unexpected request ${path}`)
+  }, async () => {
+    expect((await checkin()).outcome).toBe("done")
+    expect(paths).toEqual([])
+    enabled = true
+    expect((await checkin()).message).toContain("抽奖 1 次，盲盒 1 个")
+    expect(paths).toEqual(["GET ", "GET /blind-box", "POST /blind-box/open", "GET ", "POST /draw"])
+    enabled = false
+    await checkin()
+    expect(paths).toHaveLength(5)
   })
 })
 
